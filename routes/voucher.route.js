@@ -7,6 +7,7 @@ const {
   rejectVoucherRedemption,
   getMemberVoucherBalance,
   manualRedeemVouchers,
+  reverseVoucherRedemption,
 } = require("../controllers/voucher.controller");
 const { ProtectedAdmin, AuthorizeRoles } = require("../middlewares/admin.auth");
 
@@ -53,6 +54,13 @@ voucherRouter.post(
   ProtectedAdmin,
   AuthorizeRoles("SUPER_ADMIN", "ADMIN"),
   rejectVoucherRedemption
+);
+
+voucherRouter.post(
+  "/voucher/redeem/:id/reverse",
+  ProtectedAdmin,
+  AuthorizeRoles("SUPER_ADMIN", "ADMIN"),
+  reverseVoucherRedemption
 );
 
 module.exports = { voucherRouter };

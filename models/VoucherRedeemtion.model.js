@@ -34,7 +34,7 @@ const voucherRedeemtionSchema = new mongoose.Schema({
   redemptionCode: String,
   status: {
     type: String,
-    enum: ["Pending", "Approved", "Rejected", "Expired"],
+    enum: ["Pending", "Approved", "Rejected", "Expired", "Reversed"],
     default: "Pending",
   },
 
@@ -44,6 +44,10 @@ const voucherRedeemtionSchema = new mongoose.Schema({
   rejectedAt: Date,
   rejectedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Admin" },
   rejectionReason: { type: String, trim: true, default: "" },
+  // Set when an admin undoes a redemption made by mistake.
+  reversedAt: Date,
+  reversedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Admin" },
+  reversalReason: { type: String, trim: true, default: "" },
   note: { type: String, trim: true, default: "" },
 });
 

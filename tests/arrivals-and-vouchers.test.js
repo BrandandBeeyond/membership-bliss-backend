@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { buildArrivalReview, arrivalNotificationText } = require("../services/arrival-review");
-const { makeApproveRedemption, makeRejectRedemption, makeListRedemptions, makeMemberVoucherBalance, makeManualRedeem } = require("../services/voucher-review");
+const { makeApproveRedemption, makeRejectRedemption, makeListRedemptions, makeMemberVoucherBalance, makeManualRedeem, makeReverseRedemption } = require("../services/voucher-review");
 
 const now = new Date("2026-11-16T06:00:00Z");
 const response = () => ({ statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } });
@@ -177,4 +177,54 @@ test("manual redeem records each voucher as approved, pushes usage and refuses o
   const empty = response();
   await makeManualRedeem(fixture().deps)(body([{ categoryId: ids.category, itemId: ids.item, quantity: 0 }]), empty);
   assert.equal(empty.statusCode, 400);
+});
+
+test("undoing a redemption gives the quantity back once and keeps the record", async () => {
+  const fixture = ({ modifiedCount = 1, pullError } = {}) => {
+    const record = { _id: ids.redemption, membershipBookingId: ids.booking, categoryId: ids.category, itemId: ids.item, quantityApproved: 8, otpCode: "123456", status: "Approved" };
+    const calls = { pulls: [], notes: [] };
+    const deps = {
+      now: () => now,
+      notify: async (n) => calls.notes.push(n),
+      VoucherRedeemtion: {
+        findOneAndUpdate: async (filter, update) => (record.status === filter.status ? { ...Object.assign(record, update.$set) } : null),
+        updateOne: async (_filter, update) => { Object.assign(record, update.$set); Object.keys(update.$unset).forEach((k) => delete record[k]); },
+        exists: async () => true,
+      },
+      MembershipBooking: {
+        updateOne: async (filter, update) => { if (pullError) throw pullError; calls.pulls.push({ filter, update }); return { modifiedCount }; },
+        findById: () => ({ select: async () => ({ userId: ids.user }) }),
+      },
+      OfferCategory: { findById: async () => ({ items: [{ _id: ids.item, name: "Half Day Outing" }] }) },
+    };
+    return { deps, calls, record };
+  };
+  const req = { admin: { _id: "admin1" }, params: { id: ids.redemption }, body: { reason: "Wrong guest" } };
+
+  const ok = fixture();
+  const res = response();
+  await makeReverseRedemption(ok.deps)(req, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(ok.record.status, "Reversed");
+  assert.equal(ok.record.reversedBy, "admin1");
+  assert.equal(ok.record.reversalReason, "Wrong guest");
+  assert.equal(ok.calls.pulls[0].filter._id, ids.booking);
+  assert.deepEqual(ok.calls.pulls[0].update, { $pull: { usedOffers: { redemptionId: ids.redemption } } });
+  assert.match(ok.calls.notes[0].message, /8 × Half Day Outing.*Wrong guest/);
+  assert.equal(res.body.data.otpCode, undefined);
+
+  const again = response();
+  await makeReverseRedemption(ok.deps)(req, again);
+  assert.equal(again.statusCode, 409);
+  assert.equal(ok.calls.pulls.length, 1, "second undo must not touch the balance");
+
+  for (const [options, code] of [[{ modifiedCount: 0 }, 409], [{ pullError: new Error("db down") }, 500]]) {
+    const failed = fixture(options);
+    const out = response();
+    await makeReverseRedemption(failed.deps)(req, out);
+    assert.equal(out.statusCode, code);
+    assert.equal(failed.record.status, "Approved", "status is restored when the balance was not");
+    assert.equal(failed.record.reversedAt, undefined);
+    assert.equal(failed.calls.notes.length, 0);
+  }
 });

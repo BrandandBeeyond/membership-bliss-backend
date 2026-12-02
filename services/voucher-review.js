@@ -326,5 +326,70 @@ function makeManualRedeem({ VoucherRedeemtion, MembershipBooking, OfferCategory,
   };
 }
 
-module.exports = { makeListRedemptions, makeApproveRedemption, makeRejectRedemption, makeMemberVoucherBalance, makeManualRedeem, usedQuantity };
+// Undo a redemption made by mistake: the record is kept as "Reversed" and its usage entry is
+// removed from the membership, which gives the full quantity back to the guest.
+function makeReverseRedemption({ VoucherRedeemtion, MembershipBooking, OfferCategory, notify, now = () => new Date() }) {
+  return async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!isObjectId(id)) return res.status(400).json({ success: false, message: "Invalid redemption ID" });
+      const reason = text(req.body?.reason);
+
+      // Status in the filter means two admins can't undo the same redemption twice.
+      const reversed = await VoucherRedeemtion.findOneAndUpdate(
+        { _id: id, status: "Approved" },
+        { $set: { status: "Reversed", reversedAt: now(), reversedBy: req.admin?._id || null, reversalReason: reason } },
+        { returnDocument: "after" },
+      );
+      if (!reversed) {
+        const exists = await VoucherRedeemtion.exists({ _id: id });
+        return res.status(exists ? 409 : 404).json({ success: false, message: exists ? "This voucher is not currently redeemed, so it can't be unredeemed" : "Redemption not found" });
+      }
+
+      const restoreApproved = () => VoucherRedeemtion.updateOne(
+        { _id: reversed._id, status: "Reversed" },
+        { $set: { status: "Approved" }, $unset: { reversedAt: "", reversedBy: "", reversalReason: "" } },
+      );
+      let pulled;
+      try {
+        pulled = await MembershipBooking.updateOne(
+          { _id: reversed.membershipBookingId, "usedOffers.redemptionId": reversed._id },
+          { $pull: { usedOffers: { redemptionId: reversed._id } } },
+        );
+      } catch (error) {
+        await restoreApproved();
+        throw error;
+      }
+      if (!pulled.modifiedCount) {
+        await restoreApproved();
+        return res.status(409).json({ success: false, message: "Could not find this voucher's usage on the membership, so nothing was changed" });
+      }
+
+      // The undo is complete here; a failed notification must not report it as failed.
+      try {
+        const booking = await MembershipBooking.findById(reversed.membershipBookingId).select("userId");
+        if (booking?.userId) {
+          const item = findItem(await OfferCategory.findById(reversed.categoryId), reversed.itemId);
+          await notify({
+            userId: booking.userId,
+            title: "Voucher Restored",
+            message: `${reversed.quantityApproved} × ${item?.name || "voucher"} added back to your membership.${reason ? ` Reason: ${reason}` : ""}`,
+            type: "general",
+          });
+        }
+      } catch (error) {
+        console.error("Voucher reverse notification failed:", error?.message);
+      }
+
+      const result = reversed.toObject ? reversed.toObject() : { ...reversed };
+      delete result.otpCode;
+      return res.json({ success: true, message: "Voucher unredeemed", data: result });
+    } catch (error) {
+      console.error("Voucher reverse failed:", error?.message);
+      return res.status(500).json({ success: false, message: "Unable to unredeem voucher" });
+    }
+  };
+}
+
+module.exports = { makeListRedemptions, makeApproveRedemption, makeRejectRedemption, makeMemberVoucherBalance, makeManualRedeem, makeReverseRedemption, usedQuantity };
 
